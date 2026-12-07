@@ -1,0 +1,196 @@
+{
+  "name": "cloudflare-waf-blueprint",
+  "version": "0.2.0",
+  "description": "Simple first-line Cloudflare WAF blueprint for the Free plan (5 custom rules + 1 rate-limit rule). Start from the base rules; for WordPress/WooCommerce sites replace the scanner expression with the WordPress one, and add a paid tier or add-ons only when the human chooses them.",
+  "plan_target": "free",
+  "limits": {
+    "custom_rules_max": 5,
+    "rate_limiting_rules_max": 1,
+    "expression_max_chars": 4096,
+    "rate_limit_period_seconds_free": 10,
+    "rate_limit_mitigation_timeout_seconds_free": 10,
+    "regex_matches_allowed": false,
+    "log_action_allowed": false,
+    "notes": "Log action and the matches operator require higher plans (Log: Enterprise; matches: Business or Enterprise). Free rate-limit expressions may use Path and Verified Bot only."
+  },
+  "base": {
+    "custom_rules": {
+      "phase": "http_request_firewall_custom",
+      "slots_used": 3,
+      "slots_free_remaining": 2,
+      "rules": [
+        {
+          "ref": "scanner-paths",
+          "description": "Scanner paths and sensitive extensions",
+          "action": "block",
+          "enabled": true,
+          "expression": "( http.request.uri.path.extension in {\"env\" \"bak\" \"old\" \"orig\" \"swp\" \"sql\" \"key\" \"pem\" \"tfstate\" \"log\"} or starts_with(http.request.uri.path, \"/wp-login\") or starts_with(http.request.uri.path, \"/wp-admin\") or starts_with(http.request.uri.path, \"/wp-includes\") or starts_with(http.request.uri.path, \"/wp-content\") or starts_with(http.request.uri.path, \"/wp-config\") or starts_with(http.request.uri.path, \"/wp-cron\") or starts_with(http.request.uri.path, \"/wp-json\") or http.request.uri.path in {\"/xmlrpc.php\" \"/xmlrpc\"} or starts_with(http.request.uri.path, \"/xmlrpc.php\") or starts_with(http.request.uri.path, \"/phpmyadmin\") or http.request.uri.path in {\"/phpinfo.php\" \"/phpinfo\" \"/info.php\" \"/test.php\"} or starts_with(http.request.uri.path, \"/cgi-bin/\") or starts_with(http.request.uri.path, \"/vendor/phpunit/\") or http.request.uri.path contains \"/etc/passwd\" or http.request.uri.path contains \"/proc/self/environ\" )",
+          "notes": "WARNING: this expression blocks /wp-login, /wp-admin, /wp-includes, /wp-content, /wp-config, /wp-cron, /wp-json, and xmlrpc. It breaks WordPress and WooCommerce sites. Before applying, ask whether the site is WordPress/WooCommerce; if it is, use addons.wordpress.scanner_paths_expression_wordpress instead (see addons/wordpress.md)."
+        },
+        {
+          "ref": "dot-paths",
+          "description": "Block hidden dot-paths except well-known",
+          "action": "block",
+          "enabled": true,
+          "expression": "( http.request.uri.path contains \"/.\" and not starts_with(http.request.uri.path, \"/.well-known/\") and not http.request.uri.path eq \"/.well-known\" )"
+        },
+        {
+          "ref": "empty-user-agent",
+          "description": "Challenge empty User-Agent",
+          "action": "managed_challenge",
+          "enabled": true,
+          "expression": "( http.user_agent eq \"\" and not cf.client.bot and not starts_with(http.request.uri.path, \"/api/\") and not http.request.uri.path eq \"/api\" and not starts_with(http.request.uri.path, \"/webhooks/\") and not http.request.uri.path eq \"/webhooks\" and not starts_with(http.request.uri.path, \"/wc-api/\") and not http.request.uri.path eq \"/wc-api\" and not starts_with(http.request.uri.path, \"/wp-json/\") and not http.request.uri.path eq \"/wp-json\" and not starts_with(http.request.uri.path, \"/.well-known/\") and not http.request.uri.path eq \"/.well-known\" )",
+          "notes": "Exempts /api, /webhooks, /wc-api/, /wp-json/ (WooCommerce and WordPress REST payment callbacks), and /.well-known/. Singular webhook paths such as /webhook or /stripe/webhook are NOT exempt by default; add them if the app uses them (see addons/api-webhooks.md). Legacy WooCommerce callbacks /?wc-api=<callback> have path '/', so a path exception cannot single them out."
+        }
+      ]
+    },
+    "rate_limiting_rules": {
+      "phase": "http_ratelimit",
+      "slots_used": 1,
+      "rules": [
+        {
+          "ref": "rate-limit-login-register",
+          "description": "Rate limit login and register",
+          "action": "block",
+          "enabled": true,
+          "expression": "( http.request.uri.path in {\"/login\" \"/login/\" \"/register\" \"/register/\"} and not cf.client.bot )",
+          "ratelimit": {
+            "characteristics": [
+              "cf.colo.id",
+              "ip.src"
+            ],
+            "period": 10,
+            "requests_per_period": 5,
+            "mitigation_timeout": 10
+          }
+        }
+      ]
+    }
+  },
+  "addons": {
+    "country-challenge": {
+      "enabled_by_default": false,
+      "phase": "http_request_firewall_custom",
+      "slots_needed": 1,
+      "rule": {
+        "ref": "country-challenge",
+        "description": "Managed challenge for selected countries",
+        "action": "managed_challenge",
+        "enabled": false,
+        "expression": "( ip.src.country in {\"XX\" \"YY\"} and not cf.client.bot and not starts_with(http.request.uri.path, \"/api/\") and not http.request.uri.path eq \"/api\" and not starts_with(http.request.uri.path, \"/webhooks/\") and not http.request.uri.path eq \"/webhooks\" and not starts_with(http.request.uri.path, \"/wc-api/\") and not http.request.uri.path eq \"/wc-api\" and not starts_with(http.request.uri.path, \"/wp-json/\") and not http.request.uri.path eq \"/wp-json\" and not starts_with(http.request.uri.path, \"/.well-known/\") and not http.request.uri.path eq \"/.well-known\" )"
+      },
+      "notes": "Replace XX and YY with ISO 3166-1 alpha-2 country codes you do not serve. Do not copy someone else's country list."
+    },
+    "hosting-asn": {
+      "enabled_by_default": false,
+      "risky": true,
+      "phase": "http_request_firewall_custom",
+      "slots_needed": 1,
+      "rule": {
+        "ref": "hosting-asn-challenge",
+        "description": "Challenge selected hosting ASNs (risky)",
+        "action": "managed_challenge",
+        "enabled": false,
+        "expression": "( ip.src.asnum in {0} and not cf.client.bot )"
+      },
+      "notes": "Placeholder ASN 0 is invalid on purpose. Fill only from your own logs. Challenging major cloud/hosting ASNs can break CI, webhooks, and APIs."
+    },
+    "laravel-php": {
+      "enabled_by_default": false,
+      "phase": "http_request_firewall_custom",
+      "slots_needed": 1,
+      "rule": {
+        "ref": "php-extensions",
+        "description": "Block PHP file extensions except index.php",
+        "action": "block",
+        "enabled": false,
+        "expression": "( http.request.uri.path.extension in {\"php\" \"php7\" \"php8\" \"phtml\" \"phar\"} and not http.request.uri.path in {\"/index.php\"} and not starts_with(http.request.uri.path, \"/index.php/\") )"
+      },
+      "notes": "Only if every public PHP entry point is /index.php or /index.php/..."
+    },
+    "wordpress": {
+      "enabled_by_default": false,
+      "modifies": [
+        "scanner-paths",
+        "rate-limit-login-register"
+      ],
+      "slots_needed": 0,
+      "rate_limiting_by_plan": {
+        "free": {
+          "ref": "rate-limit-login-register",
+          "description": "Rate limit WordPress login",
+          "action": "block",
+          "enabled": true,
+          "expression": "( http.request.uri.path in {\"/wp-login.php\" \"/wp-login.php/\" \"/wp-login\" \"/wp-login/\"} and not cf.client.bot )",
+          "ratelimit": {
+            "characteristics": [
+              "cf.colo.id",
+              "ip.src"
+            ],
+            "period": 10,
+            "requests_per_period": 5,
+            "mitigation_timeout": 10
+          }
+        },
+        "pro": {
+          "ref": "rate-limit-login-register",
+          "description": "Rate limit WordPress login",
+          "action": "block",
+          "enabled": true,
+          "expression": "( http.request.uri.path in {\"/wp-login.php\" \"/wp-login.php/\" \"/wp-login\" \"/wp-login/\"} and not cf.client.bot )",
+          "ratelimit": {
+            "characteristics": [
+              "cf.colo.id",
+              "ip.src"
+            ],
+            "period": 60,
+            "requests_per_period": 10,
+            "mitigation_timeout": 600
+          }
+        },
+        "business": {
+          "ref": "rate-limit-login-register",
+          "description": "Rate limit WordPress login",
+          "action": "block",
+          "enabled": true,
+          "expression": "( http.request.method eq \"POST\" and http.request.uri.path in {\"/wp-login.php\" \"/wp-login.php/\" \"/wp-login\" \"/wp-login/\"} and not cf.client.bot )",
+          "ratelimit": {
+            "characteristics": [
+              "cf.colo.id",
+              "ip.src"
+            ],
+            "period": 60,
+            "requests_per_period": 10,
+            "mitigation_timeout": 600
+          }
+        }
+      },
+      "notes": "Required for WordPress/WooCommerce. Replace the base scanner-paths expression with scanner_paths_expression_wordpress, and point the rate-limit rule at wp-login using rate_limiting_by_plan for the zone plan (details: addons/wordpress.md).",
+      "scanner_paths_expression_wordpress": "( http.request.uri.path.extension in {\"env\" \"bak\" \"old\" \"orig\" \"swp\" \"sql\" \"key\" \"pem\" \"tfstate\" \"log\"} or starts_with(http.request.uri.path, \"/phpmyadmin\") or http.request.uri.path in {\"/phpinfo.php\" \"/phpinfo\" \"/info.php\" \"/test.php\"} or starts_with(http.request.uri.path, \"/cgi-bin/\") or starts_with(http.request.uri.path, \"/vendor/phpunit/\") or http.request.uri.path contains \"/etc/passwd\" or http.request.uri.path contains \"/proc/self/environ\" )",
+      "woocommerce": {
+        "must_stay_reachable": [
+          "/my-account/",
+          "/checkout/",
+          "/cart/",
+          "/wp-json/wc/",
+          "/wp-json/wc/store/",
+          "/wc-api/",
+          "/?wc-api=",
+          "/wp-admin/admin-ajax.php"
+        ],
+        "notes": "Do not rate-limit /my-account/, /checkout/, or /cart/. Legacy /?wc-api= callbacks have path '/'. See addons/wordpress.md.",
+        "empty_user_agent": "The base empty-user-agent rule already exempts /wp-json/ and /wc-api/ (since 0.2.0). Legacy /?wc-api=<callback> callbacks have path '/' and cannot be exempted by path."
+      }
+    },
+    "spa-vite": {
+      "enabled_by_default": false,
+      "slots_needed": 0,
+      "notes": "Guidance only. Do not use contains \"wp-\" in any rule; hashed Vite assets can include that substring."
+    },
+    "api-webhooks": {
+      "enabled_by_default": false,
+      "slots_needed": 0,
+      "notes": "Guidance only. Add extra path exceptions to challenge rules for webhook or API prefixes your app actually uses."
+    }
+  }
+}
