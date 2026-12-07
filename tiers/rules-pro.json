@@ -1,0 +1,171 @@
+{
+  "name": "cloudflare-waf-blueprint",
+  "tier": "pro",
+  "version": "0.2.0",
+  "description": "Paid-plan tier for Pro. Keeps the base custom rules unchanged and uses both Pro rate-limit slots (login/register and password reset). Adds the Cloudflare Managed Ruleset. OWASP and Super Bot Fight Mode are optional and off by default.",
+  "plan_target": "pro",
+  "limits": {
+    "custom_rules_max": 20,
+    "rate_limiting_rules_max": 2,
+    "expression_max_chars": 4096,
+    "rate_limit_expression_fields": [
+      "Host",
+      "URI",
+      "Path",
+      "Full URI",
+      "Query",
+      "Verified Bot"
+    ],
+    "rate_limit_method_filter_allowed": false,
+    "rate_limit_counting_period_max_seconds": 60,
+    "rate_limit_mitigation_timeout_max_seconds": 3600,
+    "regex_matches_allowed": false,
+    "log_action_allowed": false
+  },
+  "custom_rules": {
+    "phase": "http_request_firewall_custom",
+    "rules": [
+      {
+        "ref": "scanner-paths",
+        "description": "Scanner paths and sensitive extensions",
+        "action": "block",
+        "enabled": true,
+        "expression": "( http.request.uri.path.extension in {\"env\" \"bak\" \"old\" \"orig\" \"swp\" \"sql\" \"key\" \"pem\" \"tfstate\" \"log\"} or starts_with(http.request.uri.path, \"/wp-login\") or starts_with(http.request.uri.path, \"/wp-admin\") or starts_with(http.request.uri.path, \"/wp-includes\") or starts_with(http.request.uri.path, \"/wp-content\") or starts_with(http.request.uri.path, \"/wp-config\") or starts_with(http.request.uri.path, \"/wp-cron\") or starts_with(http.request.uri.path, \"/wp-json\") or http.request.uri.path in {\"/xmlrpc.php\" \"/xmlrpc\"} or starts_with(http.request.uri.path, \"/xmlrpc.php\") or starts_with(http.request.uri.path, \"/phpmyadmin\") or http.request.uri.path in {\"/phpinfo.php\" \"/phpinfo\" \"/info.php\" \"/test.php\"} or starts_with(http.request.uri.path, \"/cgi-bin/\") or starts_with(http.request.uri.path, \"/vendor/phpunit/\") or http.request.uri.path contains \"/etc/passwd\" or http.request.uri.path contains \"/proc/self/environ\" )",
+        "notes": "WARNING: this expression blocks /wp-login, /wp-admin, /wp-includes, /wp-content, /wp-config, /wp-cron, /wp-json, and xmlrpc. It breaks WordPress and WooCommerce sites. Before applying, ask whether the site is WordPress/WooCommerce; if it is, use addons.wordpress.scanner_paths_expression_wordpress instead (see addons/wordpress.md)."
+      },
+      {
+        "ref": "dot-paths",
+        "description": "Block hidden dot-paths except well-known",
+        "action": "block",
+        "enabled": true,
+        "expression": "( http.request.uri.path contains \"/.\" and not starts_with(http.request.uri.path, \"/.well-known/\") and not http.request.uri.path eq \"/.well-known\" )"
+      },
+      {
+        "ref": "empty-user-agent",
+        "description": "Challenge empty User-Agent",
+        "action": "managed_challenge",
+        "enabled": true,
+        "expression": "( http.user_agent eq \"\" and not cf.client.bot and not starts_with(http.request.uri.path, \"/api/\") and not http.request.uri.path eq \"/api\" and not starts_with(http.request.uri.path, \"/webhooks/\") and not http.request.uri.path eq \"/webhooks\" and not starts_with(http.request.uri.path, \"/wc-api/\") and not http.request.uri.path eq \"/wc-api\" and not starts_with(http.request.uri.path, \"/wp-json/\") and not http.request.uri.path eq \"/wp-json\" and not starts_with(http.request.uri.path, \"/.well-known/\") and not http.request.uri.path eq \"/.well-known\" )",
+        "notes": "Exempts /api, /webhooks, /wc-api/, /wp-json/ (WooCommerce and WordPress REST payment callbacks), and /.well-known/. Singular webhook paths such as /webhook or /stripe/webhook are NOT exempt by default; add them if the app uses them (see addons/api-webhooks.md). Legacy WooCommerce callbacks /?wc-api=<callback> have path '/', so a path exception cannot single them out."
+      }
+    ]
+  },
+  "rate_limiting_rules": {
+    "phase": "http_ratelimit",
+    "rules": [
+      {
+        "ref": "rate-limit-login-register",
+        "description": "Rate limit login and register",
+        "action": "block",
+        "enabled": true,
+        "expression": "( http.request.uri.path in {\"/login\" \"/login/\" \"/register\" \"/register/\"} and not cf.client.bot )",
+        "ratelimit": {
+          "characteristics": [
+            "cf.colo.id",
+            "ip.src"
+          ],
+          "period": 60,
+          "requests_per_period": 10,
+          "mitigation_timeout": 600
+        },
+        "replaces": "the Free base login/register rate-limit rule (5 per 10 s). Update that existing rule instead of adding a second login rule."
+      },
+      {
+        "ref": "rate-limit-password-reset",
+        "description": "Rate limit password reset",
+        "action": "block",
+        "enabled": true,
+        "expression": "( http.request.uri.path in {\"/forgot-password\" \"/forgot-password/\" \"/reset-password\" \"/password/reset\"} and not cf.client.bot )",
+        "ratelimit": {
+          "characteristics": [
+            "cf.colo.id",
+            "ip.src"
+          ],
+          "period": 60,
+          "requests_per_period": 5,
+          "mitigation_timeout": 600
+        },
+        "notes": "Default paths cover common Laravel (Fortify/Breeze) reset routes. Adjust to the app. WordPress puts its lost-password action in the query string (/wp-login.php?action=lostpassword); Pro rate-limit expressions may use Query, but this blueprint does not match query strings by default."
+      }
+    ]
+  },
+  "managed_rulesets": {
+    "phase": "http_request_firewall_managed",
+    "rulesets": [
+      {
+        "ref": "cloudflare-managed-ruleset",
+        "name": "Cloudflare Managed Ruleset",
+        "managed_ruleset_id": "efb7b8c949ac4650a09736fc376e9aee",
+        "action": "execute",
+        "expression": "true",
+        "enabled": true,
+        "overrides": null,
+        "available_on_plan": true,
+        "notes": "Deploy with Cloudflare's default rule actions. Do not override the whole ruleset to Block. If the zone only has the Free Managed Ruleset deployed, the Cloudflare Managed Ruleset replaces it in coverage (it is broader). Monitor Security Events after enabling."
+      },
+      {
+        "ref": "owasp-core-ruleset",
+        "name": "Cloudflare OWASP Core Ruleset",
+        "managed_ruleset_id": "4814384a9e5d4991b9815dcfc25d2f1f",
+        "action": "execute",
+        "expression": "true",
+        "enabled": false,
+        "available_on_plan": true,
+        "recommended_conservative_settings": {
+          "paranoia_level": "PL1",
+          "disable_paranoia_categories": [
+            "paranoia-level-2",
+            "paranoia-level-3",
+            "paranoia-level-4"
+          ],
+          "score_threshold": 60,
+          "score_threshold_dashboard_label": "Low - 60 and higher",
+          "owasp_action": "managed_challenge"
+        },
+        "overrides_example": {
+          "categories": [
+            {
+              "category": "paranoia-level-2",
+              "enabled": false
+            },
+            {
+              "category": "paranoia-level-3",
+              "enabled": false
+            },
+            {
+              "category": "paranoia-level-4",
+              "enabled": false
+            }
+          ],
+          "rules": [
+            {
+              "id": "<OWASP_LAST_RULE_ID>",
+              "score_threshold": 60,
+              "action": "managed_challenge"
+            }
+          ]
+        },
+        "notes": "Optional, off by default. Cloudflare's docs say the OWASP Core Ruleset is prone to false positives and adds only marginal benefit on top of the Cloudflare Managed Ruleset. Conservative start used here: PL1 with score threshold 60 (dashboard label 'Low - 60 and higher': more rules must match before the action) and Managed Challenge. The 'Get started' page calls PL1 + threshold 25 ('High - 25 and higher') permissive, which conflicts with the concepts page; check the dashboard labels. Look up the OWASP last-rule ID (docs suffix 843b323c) before setting overrides. WooCommerce and Laravel admin/editor POSTs can trigger OWASP; watch for false positives."
+      }
+    ]
+  },
+  "bot_protection": {
+    "super_bot_fight_mode": {
+      "available_on_plan": true,
+      "enabled_by_default": false,
+      "notes": "Super Bot Fight Mode is included on Pro, Business, and Enterprise. Optional. It can challenge API, mobile app, and webhook traffic. Unlike Bot Fight Mode it supports Skip exceptions via a custom rule (skip phase http_request_sbfm). If you enable it, add a Skip rule for payment-webhook and API paths first. Leave 'Definitely automated' on Allow if the zone uses Cloudflare Tunnel."
+    },
+    "bot_fight_mode": {
+      "notes": "Bot Fight Mode (Free product) cannot be skipped by custom rules and may challenge API or mobile app traffic. On paid plans prefer Super Bot Fight Mode if bot protection is wanted."
+    }
+  },
+  "leaked_credentials": {
+    "detection_available": true,
+    "enabled_by_default": false,
+    "fields": {
+      "cf.waf.credential_check.password_leaked": "all plans",
+      "cf.waf.credential_check.username_and_password_leaked": "Pro and above"
+    },
+    "notes": "Optional. Detection only populates fields; to act on them you need a custom rule, which uses a custom-rule slot. Example (not included as a rule): (cf.waf.credential_check.username_and_password_leaked and not cf.client.bot) with Managed Challenge. A legitimate user reusing an old leaked password would also be challenged."
+  }
+}
